@@ -1,0 +1,45 @@
+{
+    // Build + flash over ST-LINK, using the tools bundled with the STM32Cube for VS Code
+    // extension ("cube-cmake" and "cube programmer" resolve the bundle versions themselves,
+    // so nothing here is pinned to one machine).
+    // No probe serial number on purpose: the first ST-LINK found is used.
+    //
+    // The application lives at 0x08004000 under the bootloader: these tasks write only the
+    // application region (the .elf carries its own addresses), the bootloader must already be
+    // on the board. A RELEASE written this way over an application installed by the FAC Tool
+    // finds a stale "app valid" record and the board stays in the bootloader: reinstall it
+    // from the tool in that case. Debug builds are started by the bootloader without the record.
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "FAC: build Debug",
+            "type": "shell",
+            "command": "cube-cmake --preset Debug; if ($?) { cube-cmake --build --preset Debug }",
+            "options": { "shell": { "executable": "powershell.exe", "args": ["-NoProfile", "-Command"] } },
+            "group": "build",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "FAC: build Release",
+            "type": "shell",
+            "command": "cube-cmake --preset Release; if ($?) { cube-cmake --build --preset Release }",
+            "options": { "shell": { "executable": "powershell.exe", "args": ["-NoProfile", "-Command"] } },
+            "group": "build",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "FAC: flash Debug (ST-LINK)",
+            "type": "shell",
+            "command": "cube programmer -c port=SWD mode=UR -w build/Debug/FAC_Firmware_V2.elf -v -rst",
+            "dependsOn": "FAC: build Debug",
+            "problemMatcher": []
+        },
+        {
+            "label": "FAC: flash Release (ST-LINK)",
+            "type": "shell",
+            "command": "cube programmer -c port=SWD mode=UR -w build/Release/FAC_Firmware_V2.elf -v -rst",
+            "dependsOn": "FAC: build Release",
+            "problemMatcher": []
+        }
+    ]
+}

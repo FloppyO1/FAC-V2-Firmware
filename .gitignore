@@ -55,6 +55,7 @@ RemoteSystemsTempFiles/
 .vscode/*
 !.vscode/launch.json
 !.vscode/extensions.json
+!.vscode/tasks.json
 .idea/
 *.code-workspace
 *.swp
