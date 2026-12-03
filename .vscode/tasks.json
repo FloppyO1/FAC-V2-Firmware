@@ -1,0 +1,68 @@
+{
+    // Build + flash over ST-LINK, using the tools bundled with the STM32Cube for VS Code
+    // extension ("cube-cmake" and "cube programmer" resolve the bundle versions themselves,
+    // so nothing here is pinned to one machine).
+    // No probe serial number on purpose: the first ST-LINK found is used.
+    //
+    // The application lives at 0x08004000 under the bootloader: these tasks write only the
+    // application region (the .elf carries its own addresses), the bootloader must already be
+    // on the board. A RELEASE written this way over an application installed by the FAC Tool
+    // finds a stale "app valid" record and the board stays in the bootloader: reinstall it
+    // from the tool in that case. Debug builds are started by the bootloader without the record.
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "FAC: build Debug",
+            "type": "shell",
+            "command": "cube-cmake --preset Debug; if ($?) { cube-cmake --build --preset Debug }",
+            "options": { "shell": { "executable": "powershell.exe", "args": ["-NoProfile", "-Command"] } },
+            "group": "build",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "FAC: build Release",
+            "type": "shell",
+            "command": "cube-cmake --preset Release; if ($?) { cube-cmake --build --preset Release }",
+            "options": { "shell": { "executable": "powershell.exe", "args": ["-NoProfile", "-Command"] } },
+            "group": "build",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "FAC: flash Debug (ST-LINK)",
+            "type": "shell",
+            "command": "cube programmer -c port=SWD mode=UR -w build/Debug/FAC_Firmware_V2.elf -v -rst",
+            "dependsOn": "FAC: build Debug",
+            "problemMatcher": []
+        },
+        {
+            "label": "FAC: flash Release (ST-LINK)",
+            "type": "shell",
+            "command": "cube programmer -c port=SWD mode=UR -w build/Release/FAC_Firmware_V2.elf -v -rst",
+            "dependsOn": "FAC: build Release",
+            "problemMatcher": []
+        },
+        {
+            // Through the USB CDC bootloader, like the FAC Tool: the board can be running the
+            // application (it is sent to the bootloader) or already be in it. VERIFY writes the
+            // "app valid" record, so this is the way to put a Release on a board with the
+            // bootloader. Needs the board's USB, not the ST-LINK.
+            "label": "FAC: install Release (USB bootloader)",
+            "type": "shell",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fac-install.ps1 -Image build/Release/FAC_Firmware_V2.bin",
+            "dependsOn": "FAC: build Release",
+            "problemMatcher": []
+        },
+        {
+            // USB DFU of the STM32 system ROM (BOOT0 held at power up): it writes only the
+            // application region like the ST-LINK tasks, then starts the bootloader at 0x08000000.
+            // The same stale "app valid" record caveat applies: a board whose application was
+            // installed by the FAC Tool stays in the bootloader, reinstall it from the tool.
+            // If the ROM is not found, close any browser tab holding the DFU device.
+            "label": "FAC: flash Release (USB DFU)",
+            "type": "shell",
+            "command": "cube programmer -c port=USB1 -w build/Release/FAC_Firmware_V2.elf -v -g 0x08000000",
+            "dependsOn": "FAC: build Release",
+            "problemMatcher": []
+        }
+    ]
+}

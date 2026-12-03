@@ -122,7 +122,10 @@ Each iteration: handle a pending USB command (if any), refresh the watchdog, the
 Arming separates the **request** from the **decision**. The request needs two conditions:
 
 - `FAC_std_receiver_GET_is_connected()` is true. This becomes true once *any* channel reads non-zero, on the assumption that a receiver not bound to a transmitter emits nothing. This gate was added deliberately so the board cannot arm without a live RC link.
+- `FAC_std_receiver_GET_is_link_ok()` is true (see *Receiver link detection* below).
 - Either `ARMING_CHANNEL` is `0` (feature disabled → always requested), or that channel exceeds `ARMING_THRESHOLD` (80 % of full scale).
+
+**Receiver link detection.** `is_connected` is latched and never goes back to false, and a receiver without failsafe (the newer FS2A cannot have one set without a screen on the transmitter) keeps its outputs at the last position when the transmitter is lost. So a separate, non-latched test exists: the link is lost when **no valid pulse arrived on any receiver pin for `RECEIVER_SIGNAL_TIMEOUT` (100 ms)** — valid meaning 0.8–2.2 ms wide (`RECEIVER_VALID_PULSE_*_TICKS`, checked by the backends through `FAC_std_receiver_valid_pulse_check()`), because a floating pin or a connector being plugged makes sparse edges that would otherwise keep the link up — receiver off, unplugged or outputs stopped — or, with setting `LINK_DETECT_INPUT` = 1 / 2, when **the receiver status LED wired to `DIGITAL_AUX1` / `DIGITAL_AUX2` changed level within the last `RECEIVER_LINK_LED_STEADY_TIME` (1500 ms)**: a FS2A LED is steady while bound and blinks 1.0 s on / 1.0 s off when the transmitter is lost (measured), so the steady time must stay clearly above 1 s or the link reads as ok for an instant before every toggle. Only the *changes* of level are looked at, so the LED polarity does not matter; the pin is polled once per main-loop pass by `FAC_std_receiver_update_link()`, no interrupt. A lost link in `NORMAL` sends the board to `DISARMED` before the mapper runs on that pass, and blocks arming until it has been back for `RECEIVER_LINK_STABLE_TIME` (500 ms, `FAC_std_receiver_GET_is_link_stable()`): losing the link acts at once, getting it back is confirmed first. The re-arm that follows **skips the IMU calibration** (`isDisarmedByLinkLoss` in `fac_app.c`) and keeps the offsets and frame of the last arming: the robot is mid-match and possibly moving. The flag is cleared on that re-arm, or when the link is back with the arming request down — from then on a disarm is an ordinary one. Verified on hardware: disarm on the first LED toggle, no re-arm during the blinking, re-arm ~1.4 s after the LED went steady with no calibration attempt. While disarmed for this reason the LED gives one 50 ms flash per second and telemetry byte `[20]` reads `3`. Selecting an input (boot, or an apply) restarts the steady timer, so the link reads as lost for 1.5 s — an apply that changes this setting disarms a running robot, on purpose.
 
 The decision then goes through the **IMU calibration gate**, `FAC_app_arming_calibration_passed()`. Arming is the right moment to calibrate: the robot is presumed placed in the arena and standing still, which is exactly what boot time is not. The gate runs **one** `FAC_IMU_calibrate()` attempt per loop pass — never a retry loop, because each attempt blocks ~400 ms and USB, receiver capture and the state machine have to keep running between two of them — with `FAC_ARMING_CALIBRATION_RETRY_PERIOD` (200 ms) of idle between attempts so a robot being carried does not hammer the I²C bus.
 
@@ -220,7 +223,12 @@ Both produce **normalised integers in `[-1000, +1000]`** (`fac_value_t`, defined
 
 The scale is not arbitrary: it equals `RECEIVER_CHANNEL_RESOLUTION`, `MOTOR_SPEED_RESOLUTION` and `SERVO_POSITION_RESOLUTION`, so both ends of the chain convert exactly. There are **no floats left in this chain** — M0 has no FPU, and every float operation was a library call.
 
-The only implemented mix is **simple tank** (differential steering): it takes throttle and steering, computes `left = throttle + steering`, `right = throttle - steering`, adds a correction term (the `diff` term — see [§10](#10-extending-the-firmware), do not "simplify" it away) so the range is preserved, and scales back into `[-1000, +1000]` at no division cost at all. The only implemented special function is **direct link**, which passes its input straight through — used to drive a servo or motor directly from a stick.
+Two mixes are implemented:
+
+- **simple tank** (`FAC_MIX_SIMPLE_TANK`, 1 — differential steering): it takes throttle and steering, computes `left = throttle + steering`, `right = throttle - steering`, adds a correction term (the `diff` term — see [§10](#10-extending-the-firmware), do not "simplify" it away) so the range is preserved, and scales back into `[-1000, +1000]` at no division cost at all.
+- **simple tank rate mode** (`FAC_MIX_SIMPLE_TANK_RATE_MODE`, 2 — gyro-stabilised tank, generated with the mix editor, project embedded in the `.c` and in `mix_editor_projects/`): the steering stick commands a **yaw rate** (parameter 4 = rate of full stick, in 0.1 °/s) and a PID on `FAC_IMU_GET_yaw_rate_mdps()` holds it (parameters 1–3 = Kp/Ki/Kd: Kp and Ki in tenths, `10` = 1.0, Kd in thousandths, `1` = 0.001, because Kd/Kp is the derivative time and a rate loop wants a few ms where the tenths scale stopped at 100 ms; Ki is per second, Kd per second on the measured rate only — never on the stick — over a 10 ms window held in between, because the IMU refreshes every 2.4 ms against the 1 ms loop), added to the stick as feedforward, so with all gains at 0 it drives like simple tank. It acts with the sticks centred, so it is **gated**: its outputs are forced to 0 unless `ARMING_CHANNEL > 0` **or** `LINK_DETECT_INPUT > 0` — a remote way to stop the robot must exist (the always-on pulse timeout does not count: a receiver that holds its outputs defeats it). Outputs are also 0 with the IMU failed or never calibrated; upside down it bypasses the PID. ID 2 used to be `simple_tank_keep_direction` (a heading-hold mix, removed): a board still running a build with that mix interprets an `ACTIVE_MIX = 2` as heading hold, and the FAC Tool cannot tell the two apart from the version number.
+
+The only implemented special function is **direct link**, which passes its input straight through — used to drive a servo or motor directly from a stick.
 
 ### 5.4 The mapper and link values
 
@@ -257,7 +265,7 @@ typedef struct Setting {
 } Setting;
 ```
 
-There are currently **64 settings**. The enum and the table are **positionally coupled** — the table is indexed by the enum value, so the rows must appear in exactly the same order as the enum entries. `FAC_settings_SET_value()` rejects any `code >= FAC_SETTINGS_CODE_LAST` and clamps every accepted write to `[min, max]`, which makes the table the single validation layer for the whole firmware.
+There are currently **65 settings** (code 64 `LINK_DETECT_INPUT` was appended in the link detection release). The enum and the table are **positionally coupled** — the table is indexed by the enum value, so the rows must appear in exactly the same order as the enum entries. `FAC_settings_SET_value()` rejects any `code >= FAC_SETTINGS_CODE_LAST` and clamps every accepted write to `[min, max]`, which makes the table the single validation layer for the whole firmware.
 
 Groups: motors (7) · servos (7) · battery (3) · receiver (3) · mixes (17) · special functions (20) · mapper (5) · firmware version (1) · battery calibration (1).
 
@@ -404,6 +412,8 @@ void     FAC_std_reciever_init(uint8_t type);            // note: "reciever"
 uint16_t FAC_std_receiver_GET_channel(uint8_t chNumber);
 void     FAC_std_receiver_new_channel_value(uint8_t chNumber, uint16_t value);
 uint8_t  FAC_std_receiver_GET_is_connected(void);
+void     FAC_std_receiver_update_link(void);
+uint8_t  FAC_std_receiver_GET_is_link_ok(void);
 ```
 
 | Function | Description |
@@ -411,7 +421,11 @@ uint8_t  FAC_std_receiver_GET_is_connected(void);
 | `FAC_std_reciever_init` | Clears all channels and initialises the backend for `type` (`RECEIVER_TYPE_PWM` / `_PPM` / `_NRF24` / `_ELRS`). The last two are placeholders. *(Note the misspelling in the public name.)* **Returns immediately, without touching anything, if `type` is unchanged and the receiver was already initialised** — re-running the clear on a live receiver would drop its channels to `0`, which decodes as full negative travel, not "no signal" (issue #19). |
 | `FAC_std_receiver_GET_channel` | Value of channel `chNumber` (**1-based**), `0 … RECEIVER_CHANNEL_RESOLUTION` — 1001 values, exact centre `500`. Triggers a recalculation from the active backend. Channels beyond the backend's capability return the last stored value; a `chNumber` outside `1 … RECEIVER_CHANNELS_NUMBER` returns `0` without touching any backend. |
 | `FAC_std_receiver_new_channel_value` | Backend → abstraction entry point: applies the deadzone, clamps, and stores. |
-| `FAC_std_receiver_GET_is_connected` | `TRUE` once any channel has read non-zero. Polls one channel per call, round-robin over `1 … RECEIVER_CHANNELS_NUMBER`. Used as the arming gate. |
+| `FAC_std_receiver_GET_is_connected` | `TRUE` once any channel has read non-zero. Polls one channel per call, round-robin over `1 … RECEIVER_CHANNELS_NUMBER`. Used as the arming gate. **Latched**: it never goes back to `FALSE`. |
+| `FAC_std_receiver_update_link` | Polls the receiver status LED selected by `LINK_DETECT_INPUT` and records the last change of level. Called once per main-loop pass from `FAC_app_main_loop()`. |
+| `FAC_std_receiver_GET_is_link_stable` | `TRUE` once `GET_is_link_ok` has held without a break for `RECEIVER_LINK_STABLE_TIME`. The arming test (and the telemetry `NO_LINK` value); `GET_is_link_ok` is the disarming one. |
+| `FAC_std_receiver_valid_pulse_check` | Called by the PWM/PPM capture callbacks (interrupt context) with each measured width: stamps the link only for a plausible one. |
+| `FAC_std_receiver_GET_is_link_ok` | `TRUE` while the receiver is really receiving the transmitter: a valid pulse within `RECEIVER_SIGNAL_TIMEOUT` (see `FAC_std_receiver_valid_pulse_check`) and, if an LED input is selected, no change of level for `RECEIVER_LINK_LED_STEADY_TIME`. Not latched. |
 
 Also defined here (overrides the HAL weak symbol):
 
@@ -500,6 +514,7 @@ Implemented behaviours:
 
 ```c
 void FAC_simple_tank_mix_update(void);                      // differential steering
+void FAC_simple_tank_rate_mode_mix_update(void);            // gyro rate-mode tank, gated on arming channel / link detect
 void FAC_direct_link_function_update(uint8_t sFunctionID);  // pass-through
 ```
 
@@ -897,7 +912,7 @@ Virtual COM port (CDC). The host sends a small command packet; the device answer
 | 1–16 | 16 | Channels 1–8, 2 bytes each, MSB first |
 | 17–18 | 2 | Pack voltage in mV |
 | 19 | 1 | Battery type: 0 = USB, 1–4 = cells, 5 = unknown |
-| 20 | 1 | FAC state: 0 = DISARMED, 1 = NORMAL, 2 = CUTOFF |
+| 20 | 1 | FAC state: 0 = DISARMED, 1 = NORMAL, 2 = CUTOFF, 3 = NO_LINK (`TELEMETRY_STATE_NO_LINK`: DISARMED *because* the receiver link is lost — a wire-only value, the state machine is in `FAC_STATE_DISARMED`) |
 | 21–22 | 2 | Accel X in mg (**signed**) |
 | 23–24 | 2 | Accel Y in mg (**signed**) |
 | 25–26 | 2 | Accel Z in mg (**signed**) |
@@ -908,8 +923,8 @@ Virtual COM port (CDC). The host sends a small command packet; the device answer
 
 Bytes 27–33 were added in **2.1.0** and are appended, so the first 27 bytes are exactly the packet a 2.0.x board sends; the FAC Tool chooses the length it expects from `FIRMWARE_VERSION` (code 62). The command and the version number are unchanged.
 
-- **Accel and gyro are body axes** (X towards the front edge, opposite the USB; Y left; Z towards the component side; positive rotation counter-clockwise looking from the tip of the axis), with the calibration offsets applied — the `_raw` accessors, **not** the levelled ones.
-- Gyro is `FAC_IMU_GET_gyro_*_mdps() / 100`: the full scale (`32768 × 70 mdps ≈ ±2293 dps`) is `±22937`, which fits `int16_t` without saturating.
+- **Accel and gyro are the levelled values**, the ones a mix works with: calibration offsets applied and projected on the world frame built by the arming calibration (`FAC_IMU_GET_accel_level_raw()` / `_gyro_level_raw()`) — X forward, Y left, **Z truly vertical whatever the mounting**, positive rotation counter-clockwise looking from the tip of the axis. A still robot reads accel `(0, 0, +1000)` and gyro Z is the real yaw rate. **Before the first calibration** (`CALIBRATED` clear) the frame is the identity, so they are the board's own axes (X towards the front edge, opposite the USB; Y left; Z towards the component side). Up to the first release with this change they were the body axes in every case.
+- Accel is `level_raw × 488 / 1000` mg, gyro is `level_raw × 70 / 100` (0.1 dps), both **saturated to `int16_t`**: a levelled axis is a projection and can exceed a single sensor axis full scale (`±22937` for the gyro) when two axes are saturated.
 - `WORKING` = `FAC_IMU_GET_is_initialized() && FAC_IMU_GET_status() == HAL_OK`, evaluated **after** the `FAC_IMU_update()` of the same request, so it describes the values in this packet. `CALIBRATED` = `FAC_IMU_GET_is_calibrated()`. The bit masks are `TELEMETRY_IMU_STATUS_*` in `fac_settings.h`.
 - With `WORKING = 0` accel and gyro are **sent as 0**: a dead sensor keeps its last reading, which would otherwise look like a robot standing perfectly still.
 

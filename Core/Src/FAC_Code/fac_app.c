@@ -55,6 +55,13 @@ typedef struct FAC_ArmingCalibration {
 
 static FAC_ArmingCalibration armingCalibration;
 
+// TRUE while DISARMED only because the receiver link was lost in NORMAL. The re-arm that follows
+// the return of the link skips the imu calibration and keeps the offsets and frame measured at the
+// last arming: the robot is mid match, possibly moving, and a fresh calibration would cost at least
+// one 400ms attempt and, without an arming channel, wait for stillness. Cleared once re-armed, or
+// as soon as the link is back with the arming request down (the pilot disarmed on purpose)
+static uint8_t isDisarmedByLinkLoss = FALSE;
+
 /* STATIC FUNCTION PROTORYPES */
 static void FAC_app_RESET_arming_calibration(void);
 static void FAC_app_SIGNAL_arming_calibration_failed(void);
@@ -199,6 +206,8 @@ void FAC_app_main_loop(void) {	// one cycle every ~1ms
 
 	HAL_IWDG_Refresh(&hiwdg);	// refresh the watchdog	(~400ms)
 #ifndef IM_TESTING_FAC_TOOL
+	FAC_std_receiver_update_link();	// poll the receiver status led, every pass whatever the state
+
 	/* MAIN FUNCTIONS OF THE APP - STATES OF OPERATION */
 	switch (FAC_app_GET_current_state()) {
 	case FAC_STATE_DISARMED: {
@@ -231,13 +240,21 @@ void FAC_app_main_loop(void) {	// one cycle every ~1ms
 		static uint32_t timerStatusLed = 0;
 		uint32_t beforeArming = HAL_GetTick();
 
-		if (FAC_std_receiver_GET_is_connected() && armingRequested) {
-			if (FAC_app_arming_calibration_passed(armingCh)) {
+		// a lost link blocks the arming like a missing receiver does: it is how the board gets
+		// DISARMED by a failsafe-less receiver, and it must not re-arm until the link is back AND
+		// has stayed back for RECEIVER_LINK_STABLE_TIME (NORMAL disarms on the instantaneous test)
+		uint8_t linkOk = FAC_std_receiver_GET_is_link_stable();
+		if (FAC_std_receiver_GET_is_connected() && linkOk && armingRequested) {
+			// back from a link loss: re-arm at once with the previous calibration, see isDisarmedByLinkLoss
+			if (isDisarmedByLinkLoss || FAC_app_arming_calibration_passed(armingCh)) {
 				FAC_app_SET_current_state(FAC_STATE_NORMAL);
 				FAC_app_RESET_arming_calibration();	// so that a later disarm and re-arm starts clean
+				isDisarmedByLinkLoss = FALSE;
 			}
 		} else {
 			FAC_app_RESET_arming_calibration();	// the request dropped, forget the attempts made for it
+			if (linkOk && !armingRequested)
+				isDisarmedByLinkLoss = FALSE;	// link back but switch down: an ordinary disarm from now on
 		}
 
 		/* THE TWO TIMERS BELOW MUST NOT DOGPILE ON A CALIBRATION ATTEMPT */
@@ -257,7 +274,11 @@ void FAC_app_main_loop(void) {	// one cycle every ~1ms
 		}
 
 		/* STATUS LED BLINK */
-		if (HAL_GetTick() - timerStatusLed > DISARMED_LED_PERIOD / 2) {
+		if (!linkOk) {
+			// no link: one short flash per period, distinct from the even blink of a plain DISARMED
+			HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin,
+					(HAL_GetTick() % NO_LINK_LED_PERIOD) < NO_LINK_LED_ON_TIME);
+		} else if (HAL_GetTick() - timerStatusLed > DISARMED_LED_PERIOD / 2) {
 			timerStatusLed = HAL_GetTick();
 			HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
 		}
@@ -265,6 +286,17 @@ void FAC_app_main_loop(void) {	// one cycle every ~1ms
 		break;
 	}
 	case FAC_STATE_NORMAL: {
+		/* RECEIVER LINK LOST: DISARM BEFORE DRIVING ANYTHING ON THIS PASS */
+		// a receiver without failsafe keeps its outputs at the last position, so without this the
+		// robot would keep going with the last command. DISARMED zeroes motors and servos on the
+		// next pass (~1ms) and re-arms once the link is back, without a new imu calibration
+		if (!FAC_std_receiver_GET_is_link_ok()) {
+			FAC_app_SET_current_state(FAC_STATE_DISARMED);
+			isDisarmedByLinkLoss = TRUE;
+			break;
+		}
+
+
 		/* UPDATE THE MAPPED MOTORS AND SERVOS */
 #ifdef CRONOMETER_FAC_APP
 		FAC_debug_utils_crono_start();

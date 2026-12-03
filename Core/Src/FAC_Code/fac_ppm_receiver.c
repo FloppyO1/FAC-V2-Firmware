@@ -39,6 +39,7 @@ void FAC_ppm_receiver_Callback(uint8_t edge) {
 		} else {
 			ppmReceiver.raw_channel[ppmReceiver.next_channel] = dt;
 			ppmReceiver.next_channel += 1;
+			FAC_std_receiver_valid_pulse_check(dt);	// a channel slot of a plausible width proves a working receiver
 		}
 		if (ppmReceiver.next_channel == PPM_RECEIVER_CHANNELS_NUMBER + 1) {
 			ppmReceiver.next_channel = 0;

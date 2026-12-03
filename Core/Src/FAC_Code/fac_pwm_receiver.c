@@ -48,18 +48,24 @@ void FAC_pwm_receiver_Callback(uint8_t edge, uint16_t GPIO_Pin) {
 				break;
 		}
 	} else {	// if edge == FALLING
+		// a falling edge closes a pulse: only one of a plausible width proves a working receiver,
+		// an edge from a floating pin or a connector being plugged does not
 		switch (GPIO_Pin) {
 			case CH1_Pin:
 				pwmReceiver.channels_t2[0] = t;
+				FAC_std_receiver_valid_pulse_check(t - pwmReceiver.channels_t1[0]);
 				break;
 			case CH2_Pin:
 				pwmReceiver.channels_t2[1] = t;
+				FAC_std_receiver_valid_pulse_check(t - pwmReceiver.channels_t1[1]);
 				break;
 			case CH3_Pin:
 				pwmReceiver.channels_t2[2] = t;
+				FAC_std_receiver_valid_pulse_check(t - pwmReceiver.channels_t1[2]);
 				break;
 			case CH4_Pin:
 				pwmReceiver.channels_t2[3] = t;
+				FAC_std_receiver_valid_pulse_check(t - pwmReceiver.channels_t1[3]);
 				break;
 		}
 	}

@@ -706,6 +706,12 @@ The residual dead band is now `N/1000` of a normalized unit instead of `N` units
 
 **Integrator** — accumulate on `int32_t` (group 2, no saturation) and clamp explicitly with `FAC_math_clamp_to`, never let it grow unbounded. Anything integrating a gyro rate needs an anti-windup bound and a reset condition; a graph with an unbounded integrator will eventually overflow, which is undefined behaviour.
 
+**PID** — three rules the editor's `pid` block follows, and any generated controller should, because each one was a real defect on hardware (the rate mode mix, Dec 2026):
+
+1. **Gains per second, not per pass.** With x1000 gains and `dt` in ms, `I += err*ki/1000*dt` makes Ki = 1.0 add the whole error every *millisecond*. Per second: keep the accumulator in thousandths of the I term, `acc += FAC_math_mul_scaled(err, ki, 1000) * dt`, clamp it to the bound x1000, and use `acc / 1000` (1 division). The x1000 scale also stops a small integral from truncating to 0 on every pass. D is per second already: `FAC_math_div_scaled(dx, dt_ms, kd)` = Kd·dx/dt[s].
+2. **Derivative on the measurement.** Differentiate `-pv`, not the error: identical when only the process moves, but a setpoint step or a jittery stick (a few units of receiver noise) no longer goes through Kd. On the error, Kd = 0.3 turned ±5 units of stick jitter into ±150 of output.
+3. **Derivative over a window when the sensor is slower than the loop.** The IMU makes a sample every 2.4 ms against a ~1 ms loop, so pv holds for a pass or two and then steps; a per pass derivative is 0, 0, spike. Take the slope over a window of a few samples (10 ms for the IMU) and hold it until the next window. Reset the window on the disarm gap, or the first window after a re-arm sees a stale value.
+
 ### 9.3 Time
 
 ```c
@@ -772,6 +778,7 @@ Every one of these is enforced by the platform, the build flags, or the safety m
 | 10 | **Never divide by a value that can be zero** | `FAC_math_mul_scaled` / `_div_scaled` guard it and return `0`; a bare `/` in generated code does not |
 | 11 | **The boilerplate is verbatim** | Input fetch, the zero-init of `outputs[]`, the final clamp loop, the write-back. Generated code lives strictly between the `INSERT YOUR CODE HERE` markers plus the file-scope statics |
 | 12 | **Comments and identifiers in English**, tabs for indentation, K&R braces | Project convention. Match the existing non-native spellings where they are part of the API (`SPECIAL_FUNCITONS_NUMBER`, `special_functions_outouts`, `FAC_std_reciever_init`) — do not "fix" them |
+| 13 | **A mix that acts by itself needs a remote stop** — force every output to `0` unless `FAC_settings_GET_value(FAC_SETTINGS_CODE_ARMING_CHANNEL) > 0` **or** `FAC_settings_GET_value(FAC_SETTINGS_CODE_LINK_DETECT_INPUT) > 0` | A graph that drives outputs with the sticks centred (IMU stabilisation, any closed loop) can spin the robot up on its own. With neither setting the board arms as soon as the receiver is seen and nothing can disarm it remotely if the receiver holds its outputs. The always-on pulse timeout is not enough for the same reason. `simple_tank_rate_mode` is the reference implementation (two `setting` + `compare` blocks into an `or` feeding the output `select`s). Not enforced by the platform — the generator, or the author, owns it |
 
 ---
 
