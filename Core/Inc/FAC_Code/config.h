@@ -62,8 +62,8 @@
 // the parameters are 33..36; the table still has 64 codes and every other code is unchanged.
 // The FAC Tool picks the right table from the version. Settings reset to defaults on the first boot
 #define FIRMWARE_VERSION_MAJOR 2	// [MAX 9] 	add one here, if the changes are substantial and not backwards compatible
-#define FIRMWARE_VERSION_MINOR 2	// [MAX 99] add one here, if new backwards compatible features have been added
-#define FIRMWARE_VERSION_PATCH 1	// [MAX 99] add one here, if any issues have been fixed without adding any features
+#define FIRMWARE_VERSION_MINOR 1	// [MAX 99] add one here, if new backwards compatible features have been added
+#define FIRMWARE_VERSION_PATCH 0	// [MAX 99] add one here, if any issues have been fixed without adding any features
 
 #define FIRMWARE_VERSION_TAG  (uint8_t)((FIRMWARE_VERSION_MAJOR * 101U + FIRMWARE_VERSION_MINOR * 7U + FIRMWARE_VERSION_PATCH * 3U) % 255U)
 
@@ -97,6 +97,27 @@
 #define CUT_OFFTONE_DURATION 100
 
 //#define NORMAL_LED_PERIOD	3000		// in milliseconds
+
+#define NO_LINK_LED_PERIOD 1000			// DISARMED because the receiver link is lost: one short flash per period
+#define NO_LINK_LED_ON_TIME 50
+
+/* RECEIVER LINK DETECTION */
+// The link is lost, and the board goes (or stays) DISARMED, when either of these fails:
+// - no edge on any receiver input pin for RECEIVER_SIGNAL_TIMEOUT: the receiver is off, unplugged
+//   or has stopped its outputs (what a receiver with a failsafe set to "no pulses" does)
+// - with FAC_SETTINGS_CODE_LINK_DETECT_INPUT != 0, the receiver status led wired to that digital
+//   aux input changed level within the last RECEIVER_LINK_LED_STEADY_TIME. A FS2A led is steady
+//   while bound and blinks when the transmitter is lost, and that receiver keeps its outputs at
+//   the last position, so the pulse timeout alone cannot see it. Only the CHANGES of level are
+//   looked at, so the polarity of the led does not matter. It must be longer than the slowest
+//   blink half period of the receiver, or a blinking led is taken for a steady one
+#define RECEIVER_SIGNAL_TIMEOUT 100			// in milliseconds, a pwm/ppm frame is ~20ms
+#define RECEIVER_LINK_LED_STEADY_TIME 1500	// in milliseconds. A FS2A blinks 1.0s on / 1.0s off (measured):
+											// at 1000 the link would read as ok for an instant before every toggle
+// Losing the link disarms at once, but getting it back has to last this long before the board may
+// arm again: a connector being plugged in makes the signal come and go, and the re-arm after a link
+// loss is immediate (no imu calibration), so without it the robot could arm for an instant
+#define RECEIVER_LINK_STABLE_TIME 500		// in milliseconds
 
 /* IMU CALIBRATION WHILE ARMING */
 // The gyro offsets and the orientation reference are measured while leaving DISARMED, when the

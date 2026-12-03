@@ -93,6 +93,9 @@ enum FAC_SETTINGS_CODE {
 
 	/* BATTERY CALIBRATION */
 	FAC_SETTINGS_CODE_BATTERY_CALIBRATION,// calibration value for the vbat readings
+
+	/* RECEIVER LINK DETECTION */
+	FAC_SETTINGS_CODE_LINK_DETECT_INPUT,// 0 none, 1 DIGITAL_AUX1, 2 DIGITAL_AUX2 (enum LINK_DETECT_INPUT)
 //.... ecc.
 
 	FAC_SETTINGS_CODE_LAST// just to have the last code possible, useful for for loop
@@ -116,6 +119,11 @@ enum FAC_USB_COMMAND_CODE {
 // and the bits not defined here are reserved and must be sent as 0
 #define TELEMETRY_IMU_STATUS_WORKING	0x01	// init chain completed and the last read succeeded
 #define TELEMETRY_IMU_STATUS_CALIBRATED	0x02	// gyro offsets and frame measured at arming
+
+// Value of the FAC state byte of the telemetry packet (offset 20) beyond enum FAC_STATES: the board
+// is DISARMED because the receiver link is lost. It exists only on the wire, the state machine
+// itself is in FAC_STATE_DISARMED. FAC Tool ABI: never renumber
+#define TELEMETRY_STATE_NO_LINK	3
 
 typedef struct Setting {
 	uint8_t code;

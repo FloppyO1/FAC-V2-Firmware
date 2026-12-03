@@ -27,6 +27,18 @@
 Std_receiver receiver;
 static uint8_t receiverInitialized = FALSE;	// the boot init already ran, see FAC_std_reciever_init
 
+/* RECEIVER LINK DETECTION, see RECEIVER_SIGNAL_TIMEOUT in config.h */
+static volatile uint32_t lastEdgeTick;		// last VALID pulse, see FAC_std_receiver_valid_pulse_check (interrupt context)
+static volatile uint8_t isEdgeSeen = FALSE;	// FALSE until the first valid pulse, lastEdgeTick means nothing before it
+static uint32_t linkOkSinceTick;			// since when FAC_std_receiver_GET_is_link_ok has been TRUE without a break
+static uint8_t isLinkOkSinceValid = FALSE;	// FALSE while the link is down, linkOkSinceTick means nothing then
+typedef struct Link_led {
+	uint8_t input;				// LINK_DETECT_INPUT_* currently watched, NONE until the first update
+	GPIO_PinState level;		// level read on the previous pass
+	uint32_t change_tick;		// last time the level changed, or the input was (re)selected
+} Link_led;
+static Link_led linkLed = { LINK_DETECT_INPUT_NONE, GPIO_PIN_RESET, 0 };
+
 /* STATIC FUNCTION PROTORYPES */
 static uint16_t FAC_std_receiver_SET_channel(uint8_t chNumber, uint16_t value);
 static void FAC_std_receiver_is_connected(void);
@@ -133,6 +145,99 @@ static int16_t FAC_std_receiver_calculate_dead_zone(uint16_t value,
 uint8_t FAC_std_receiver_GET_is_connected(void) {
 	FAC_std_receiver_is_connected();
 	return receiver.connected;
+}
+
+/**
+ * @brief	Poll the receiver status led, if one is configured. Call it once per main loop pass
+ * @note	Polling is enough: the led blinks at a few Hz and the loop runs at ~1kHz. The blocking
+ * 			calls of DISARMED (tones ~100ms, imu calibration ~400ms) only delay the sight of a
+ * 			change, they cannot make a blinking led look steady for a whole
+ * 			RECEIVER_LINK_LED_STEADY_TIME
+ * @note	Selecting an input (at boot or with an apply from the FAC Tool) restarts the steady
+ * 			timer: the link reads as lost for RECEIVER_LINK_LED_STEADY_TIME, which DISARMS a
+ * 			running robot. Intended: a freshly selected input has not proved anything yet
+ */
+void FAC_std_receiver_update_link(void) {
+	uint32_t now = HAL_GetTick();
+	uint8_t input = (uint8_t) FAC_settings_GET_value(
+			FAC_SETTINGS_CODE_LINK_DETECT_INPUT);
+
+	if (input == LINK_DETECT_INPUT_NONE || input >= LINK_DETECT_INPUT_LAST) {
+		linkLed.input = LINK_DETECT_INPUT_NONE;
+	} else {
+		uint16_t pin = (input == LINK_DETECT_INPUT_AUX1) ?
+				DIGITAL_AUX1_Pin : DIGITAL_AUX2_Pin;	// both on port F
+		GPIO_PinState level = HAL_GPIO_ReadPin(GPIOF, pin);
+
+		if (input != linkLed.input) {	// newly selected: nothing observed yet, start from here
+			linkLed.input = input;
+			linkLed.level = level;
+			linkLed.change_tick = now;
+		} else if (level != linkLed.level) {	// a change, whichever the direction: polarity free
+			linkLed.level = level;
+			linkLed.change_tick = now;
+		}
+	}
+
+	/* how long the link has been up without a break, for FAC_std_receiver_GET_is_link_stable */
+	if (!FAC_std_receiver_GET_is_link_ok()) {
+		isLinkOkSinceValid = FALSE;
+	} else if (!isLinkOkSinceValid) {
+		isLinkOkSinceValid = TRUE;
+		linkOkSinceTick = now;
+	}
+}
+
+/**
+ * @brief	Record a pulse measured by a receiver backend, if its width is plausible
+ * @note	Called from interrupt context (the exti capture callbacks). Only a pulse between
+ * 			RECEIVER_VALID_PULSE_MIN_TICKS and RECEIVER_VALID_PULSE_MAX_TICKS proves that the
+ * 			receiver is outputting: any edge would do for a working receiver, but a floating pin
+ * 			or a connector being plugged in also makes edges, sparse ones, and each of them would
+ * 			have made the link look up for RECEIVER_SIGNAL_TIMEOUT (seen on hardware)
+ * @param	widthTicks: the pulse width in TIM2 ticks (0.5us)
+ */
+void FAC_std_receiver_valid_pulse_check(uint32_t widthTicks) {
+	if (widthTicks < RECEIVER_VALID_PULSE_MIN_TICKS
+			|| widthTicks > RECEIVER_VALID_PULSE_MAX_TICKS)
+		return;
+	lastEdgeTick = HAL_GetTick();
+	isEdgeSeen = TRUE;
+}
+
+/**
+ * @brief	Whether the link has been up, without a break, for at least RECEIVER_LINK_STABLE_TIME
+ * @note	This is the test for ARMING, while FAC_std_receiver_GET_is_link_ok is the one for
+ * 			disarming: losing the link must act at once, getting it back must be confirmed first.
+ * 			Updated by FAC_std_receiver_update_link, so it is as fresh as the last main loop pass
+ * @retval	TRUE if the link is up and stable
+ */
+uint8_t FAC_std_receiver_GET_is_link_stable(void) {
+	return isLinkOkSinceValid
+			&& (uint32_t) (HAL_GetTick() - linkOkSinceTick)
+					>= RECEIVER_LINK_STABLE_TIME;
+}
+
+/**
+ * @brief	Whether the receiver is really receiving the transmitter right now
+ * @note	Unlike FAC_std_receiver_GET_is_connected (latched TRUE at the first valid channel) this
+ * 			one goes back to FALSE, see RECEIVER_SIGNAL_TIMEOUT in config.h for the two tests
+ * @retval	TRUE if the link is up
+ */
+uint8_t FAC_std_receiver_GET_is_link_ok(void) {
+	if (!isEdgeSeen)
+		return FALSE;
+	uint32_t lastEdge = lastEdgeTick;	// read BEFORE now, so that now - lastEdge never underflows
+	uint32_t now = HAL_GetTick();
+	if ((uint32_t) (now - lastEdge) > RECEIVER_SIGNAL_TIMEOUT)
+		return FALSE;	// no pulses at all: receiver off, unplugged or outputs stopped
+
+	if (linkLed.input != LINK_DETECT_INPUT_NONE
+			&& (uint32_t) (now - linkLed.change_tick)
+					< RECEIVER_LINK_LED_STEADY_TIME)
+		return FALSE;	// the status led is blinking (or has just been selected)
+
+	return TRUE;
 }
 
 /*
