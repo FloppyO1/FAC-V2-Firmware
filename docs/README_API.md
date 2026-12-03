@@ -223,7 +223,12 @@ Both produce **normalised integers in `[-1000, +1000]`** (`fac_value_t`, defined
 
 The scale is not arbitrary: it equals `RECEIVER_CHANNEL_RESOLUTION`, `MOTOR_SPEED_RESOLUTION` and `SERVO_POSITION_RESOLUTION`, so both ends of the chain convert exactly. There are **no floats left in this chain** — M0 has no FPU, and every float operation was a library call.
 
-The only implemented mix is **simple tank** (differential steering): it takes throttle and steering, computes `left = throttle + steering`, `right = throttle - steering`, adds a correction term (the `diff` term — see [§10](#10-extending-the-firmware), do not "simplify" it away) so the range is preserved, and scales back into `[-1000, +1000]` at no division cost at all. The only implemented special function is **direct link**, which passes its input straight through — used to drive a servo or motor directly from a stick.
+Two mixes are implemented:
+
+- **simple tank** (`FAC_MIX_SIMPLE_TANK`, 1 — differential steering): it takes throttle and steering, computes `left = throttle + steering`, `right = throttle - steering`, adds a correction term (the `diff` term — see [§10](#10-extending-the-firmware), do not "simplify" it away) so the range is preserved, and scales back into `[-1000, +1000]` at no division cost at all.
+- **simple tank rate mode** (`FAC_MIX_SIMPLE_TANK_RATE_MODE`, 2 — gyro-stabilised tank, generated with the mix editor, project embedded in the `.c` and in `mix_editor_projects/`): the steering stick commands a **yaw rate** (parameter 4 = rate of full stick, in 0.1 °/s) and a PID on `FAC_IMU_GET_yaw_rate_mdps()` holds it (parameters 1–3 = Kp/Ki/Kd in tenths, `10` = 1.0), added to the stick as feedforward, so with all gains at 0 it drives like simple tank. It acts with the sticks centred, so it is **gated**: its outputs are forced to 0 unless `ARMING_CHANNEL > 0` **or** `LINK_DETECT_INPUT > 0` — a remote way to stop the robot must exist (the always-on pulse timeout does not count: a receiver that holds its outputs defeats it). Outputs are also 0 with the IMU failed or never calibrated; upside down it bypasses the PID. ID 2 used to be `simple_tank_keep_direction` (a heading-hold mix, removed): a board still running a build with that mix interprets an `ACTIVE_MIX = 2` as heading hold, and the FAC Tool cannot tell the two apart from the version number.
+
+The only implemented special function is **direct link**, which passes its input straight through — used to drive a servo or motor directly from a stick.
 
 ### 5.4 The mapper and link values
 
@@ -509,6 +514,7 @@ Implemented behaviours:
 
 ```c
 void FAC_simple_tank_mix_update(void);                      // differential steering
+void FAC_simple_tank_rate_mode_mix_update(void);            // gyro rate-mode tank, gated on arming channel / link detect
 void FAC_direct_link_function_update(uint8_t sFunctionID);  // pass-through
 ```
 

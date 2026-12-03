@@ -772,6 +772,7 @@ Every one of these is enforced by the platform, the build flags, or the safety m
 | 10 | **Never divide by a value that can be zero** | `FAC_math_mul_scaled` / `_div_scaled` guard it and return `0`; a bare `/` in generated code does not |
 | 11 | **The boilerplate is verbatim** | Input fetch, the zero-init of `outputs[]`, the final clamp loop, the write-back. Generated code lives strictly between the `INSERT YOUR CODE HERE` markers plus the file-scope statics |
 | 12 | **Comments and identifiers in English**, tabs for indentation, K&R braces | Project convention. Match the existing non-native spellings where they are part of the API (`SPECIAL_FUNCITONS_NUMBER`, `special_functions_outouts`, `FAC_std_reciever_init`) — do not "fix" them |
+| 13 | **A mix that acts by itself needs a remote stop** — force every output to `0` unless `FAC_settings_GET_value(FAC_SETTINGS_CODE_ARMING_CHANNEL) > 0` **or** `FAC_settings_GET_value(FAC_SETTINGS_CODE_LINK_DETECT_INPUT) > 0` | A graph that drives outputs with the sticks centred (IMU stabilisation, any closed loop) can spin the robot up on its own. With neither setting the board arms as soon as the receiver is seen and nothing can disarm it remotely if the receiver holds its outputs. The always-on pulse timeout is not enough for the same reason. `simple_tank_rate_mode` is the reference implementation (two `setting` + `compare` blocks into an `or` feeding the output `select`s). Not enforced by the platform — the generator, or the author, owns it |
 
 ---
 
