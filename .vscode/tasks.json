@@ -42,6 +42,17 @@
             "problemMatcher": []
         },
         {
+            // Through the USB CDC bootloader, like the FAC Tool: the board can be running the
+            // application (it is sent to the bootloader) or already be in it. VERIFY writes the
+            // "app valid" record, so this is the way to put a Release on a board with the
+            // bootloader. Needs the board's USB, not the ST-LINK.
+            "label": "FAC: install Release (USB bootloader)",
+            "type": "shell",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fac-install.ps1 -Image build/Release/FAC_Firmware_V2.bin",
+            "dependsOn": "FAC: build Release",
+            "problemMatcher": []
+        },
+        {
             // USB DFU of the STM32 system ROM (BOOT0 held at power up): it writes only the
             // application region like the ST-LINK tasks, then starts the bootloader at 0x08000000.
             // The same stale "app valid" record caveat applies: a board whose application was
