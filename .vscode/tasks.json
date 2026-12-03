@@ -40,6 +40,18 @@
             "command": "cube programmer -c port=SWD mode=UR -w build/Release/FAC_Firmware_V2.elf -v -rst",
             "dependsOn": "FAC: build Release",
             "problemMatcher": []
+        },
+        {
+            // USB DFU of the STM32 system ROM (BOOT0 held at power up): it writes only the
+            // application region like the ST-LINK tasks, then starts the bootloader at 0x08000000.
+            // The same stale "app valid" record caveat applies: a board whose application was
+            // installed by the FAC Tool stays in the bootloader, reinstall it from the tool.
+            // If the ROM is not found, close any browser tab holding the DFU device.
+            "label": "FAC: flash Release (USB DFU)",
+            "type": "shell",
+            "command": "cube programmer -c port=USB1 -w build/Release/FAC_Firmware_V2.elf -v -g 0x08000000",
+            "dependsOn": "FAC: build Release",
+            "problemMatcher": []
         }
     ]
 }
