@@ -706,6 +706,12 @@ The residual dead band is now `N/1000` of a normalized unit instead of `N` units
 
 **Integrator** — accumulate on `int32_t` (group 2, no saturation) and clamp explicitly with `FAC_math_clamp_to`, never let it grow unbounded. Anything integrating a gyro rate needs an anti-windup bound and a reset condition; a graph with an unbounded integrator will eventually overflow, which is undefined behaviour.
 
+**PID** — three rules the editor's `pid` block follows, and any generated controller should, because each one was a real defect on hardware (the rate mode mix, Dec 2026):
+
+1. **Gains per second, not per pass.** With x1000 gains and `dt` in ms, `I += err*ki/1000*dt` makes Ki = 1.0 add the whole error every *millisecond*. Per second: keep the accumulator in thousandths of the I term, `acc += FAC_math_mul_scaled(err, ki, 1000) * dt`, clamp it to the bound x1000, and use `acc / 1000` (1 division). The x1000 scale also stops a small integral from truncating to 0 on every pass. D is per second already: `FAC_math_div_scaled(dx, dt_ms, kd)` = Kd·dx/dt[s].
+2. **Derivative on the measurement.** Differentiate `-pv`, not the error: identical when only the process moves, but a setpoint step or a jittery stick (a few units of receiver noise) no longer goes through Kd. On the error, Kd = 0.3 turned ±5 units of stick jitter into ±150 of output.
+3. **Derivative over a window when the sensor is slower than the loop.** The IMU makes a sample every 2.4 ms against a ~1 ms loop, so pv holds for a pass or two and then steps; a per pass derivative is 0, 0, spike. Take the slope over a window of a few samples (10 ms for the IMU) and hold it until the next window. Reset the window on the disarm gap, or the first window after a re-arm sees a stale value.
+
 ### 9.3 Time
 
 ```c
