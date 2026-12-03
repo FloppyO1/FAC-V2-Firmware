@@ -917,8 +917,8 @@ Virtual COM port (CDC). The host sends a small command packet; the device answer
 
 Bytes 27–33 were added in **2.1.0** and are appended, so the first 27 bytes are exactly the packet a 2.0.x board sends; the FAC Tool chooses the length it expects from `FIRMWARE_VERSION` (code 62). The command and the version number are unchanged.
 
-- **Accel and gyro are body axes** (X towards the front edge, opposite the USB; Y left; Z towards the component side; positive rotation counter-clockwise looking from the tip of the axis), with the calibration offsets applied — the `_raw` accessors, **not** the levelled ones.
-- Gyro is `FAC_IMU_GET_gyro_*_mdps() / 100`: the full scale (`32768 × 70 mdps ≈ ±2293 dps`) is `±22937`, which fits `int16_t` without saturating.
+- **Accel and gyro are the levelled values**, the ones a mix works with: calibration offsets applied and projected on the world frame built by the arming calibration (`FAC_IMU_GET_accel_level_raw()` / `_gyro_level_raw()`) — X forward, Y left, **Z truly vertical whatever the mounting**, positive rotation counter-clockwise looking from the tip of the axis. A still robot reads accel `(0, 0, +1000)` and gyro Z is the real yaw rate. **Before the first calibration** (`CALIBRATED` clear) the frame is the identity, so they are the board's own axes (X towards the front edge, opposite the USB; Y left; Z towards the component side). Up to the first release with this change they were the body axes in every case.
+- Accel is `level_raw × 488 / 1000` mg, gyro is `level_raw × 70 / 100` (0.1 dps), both **saturated to `int16_t`**: a levelled axis is a projection and can exceed a single sensor axis full scale (`±22937` for the gyro) when two axes are saturated.
 - `WORKING` = `FAC_IMU_GET_is_initialized() && FAC_IMU_GET_status() == HAL_OK`, evaluated **after** the `FAC_IMU_update()` of the same request, so it describes the values in this packet. `CALIBRATED` = `FAC_IMU_GET_is_calibrated()`. The bit masks are `TELEMETRY_IMU_STATUS_*` in `fac_settings.h`.
 - With `WORKING = 0` accel and gyro are **sent as 0**: a dead sensor keeps its last reading, which would otherwise look like a robot standing perfectly still.
 
